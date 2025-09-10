@@ -1,0 +1,230 @@
+---
+title: "EPPS 7390 — Problem Set 1"
+author: "Your Name"
+date: "2025-09-09"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    number_sections: true
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE, fig.width = 6, fig.height = 5)
+set.seed(7390)
+```
+
+# 1) Bayes’ Law under independence
+
+If events $A$ and $B$ are independent, then $P(B\mid A)=P(B)$. Bayes’ Law
+
+$$
+P(A\mid B)=\frac{P(B\mid A)P(A)}{P(B)}
+$$
+
+reduces to
+
+$$
+\boxed{P(A\mid B)=P(A)}.
+$$
+
+**Interpretation.** Learning $B$ provides no information about $A$. The posterior equals the prior
+
+------------------------------------------------------------------------
+
+# 2) Gibbs sampler for the bivariate exponential
+
+We target the joint density (up to a constant)
+
+$$
+\pi(x,y)\ \propto\ \exp\{-x-y-Bxy\},\qquad x>0,\ y>0,\ B\ge 0,
+$$
+
+which yields convenient full conditionals:
+
+$$
+X\mid Y=y \sim \mathrm{Exp}\big(1+By\big),\qquad
+Y\mid X=x \sim \mathrm{Exp}\big(1+Bx\big).
+$$
+
+## Gibbs sampler function
+
+```{r gibbs-fn}
+gibbs_bivexp <- function(n, B, x0 = 1, y0 = 1, burn = 0L) {
+  stopifnot(n > 0, B >= 0)
+  N <- n + burn
+  x <- numeric(N); y <- numeric(N)
+  x[1] <- x0; y[1] <- y0
+  for (t in 2:N) {
+    x[t] <- rexp(1, rate = 1 + B * y[t-1])
+    y[t] <- rexp(1, rate = 1 + B * x[t])
+  }
+  cbind(x = x[(burn+1):N], y = y[(burn+1):N])
+}
+```
+
+## Varying $B$: dependence strength
+
+```{r vary-B, fig.height=5.2}
+B_vals <- c(0, 0.3, 0.7, 1.2)
+par(mfrow = c(2,2), mar = c(3.5,3.5,2,1))
+cors <- numeric(length(B_vals))
+for (i in seq_along(B_vals)) {
+  S <- gibbs_bivexp(n = 5000, B = B_vals[i], burn = 1000)
+  cors[i] <- cor(S[,1], S[,2])
+  plot(S, pch = 16, cex = .25,
+       main = paste0("B = ", B_vals[i], "  (corr ≈ ", sprintf("%.2f", cors[i]), ")"),
+       xlab = "X", ylab = "Y")
+}
+par(mfrow = c(1,1))
+cors
+```
+
+**Observation.** As $B$ increases, the (sample) correlation becomes more **negative**: when $Y$ is large, the conditional rate $1+BY$ for $X$ increases, pulling $X$ smaller, and vice-versa.
+
+## 200 draws vs 50,000 draws
+
+```{r n-compare}
+set.seed(7390)
+s200   <- gibbs_bivexp(n = 200,    B = 0.7, burn = 200)
+s50k   <- gibbs_bivexp(n = 50000,  B = 0.7, burn = 2000)
+
+summary_ <- function(M) c(mean_x = mean(M[,1]), mean_y = mean(M[,2]),
+                          cor_xy = cor(M[,1], M[,2]))
+rbind(`n = 200` = summary_(s200),
+      `n = 50,000` = summary_(s50k))
+```
+
+```{r n-compare-plots, fig.height=5.2}
+par(mfrow=c(1,2), mar=c(3.5,3.5,2,1))
+plot(s200,  pch=16, cex=.6, main="Gibbs: n = 200 (B=0.7)", xlab="X", ylab="Y")
+plot(s50k[sample.int(nrow(s50k), 2000),], pch=16, cex=.4,
+     main="Gibbs: n = 50,000 (thin to 2k pts)", xlab="X", ylab="Y")
+par(mfrow=c(1,1))
+```
+
+**Effect of sample size.** With **200** draws you get high Monte Carlo error and sparse coverage; **50,000** draws stabilize moments and show smooth coverage of the support.
+
+------------------------------------------------------------------------
+
+# 3) Gibbs vs Metropolis: path plots and comparison
+
+We now compare the **Gibbs** sampler to a **random-walk Metropolis (MH)** targeting the same $\pi(x,y)$. We’ll plot the first \~200 iterations to visualize the **paths** in $X$–$Y$ space.
+
+## Metropolis (random-walk) function
+
+```{r mh-fn}
+logpi <- function(x, y, B) {
+  if (x <= 0 || y <= 0) return(-Inf)
+  -x - y - B*x*y
+}
+
+rw_metropolis_bivexp <- function(n, B, x0 = 1, y0 = 1, step = 0.35) {
+  stopifnot(n > 1, step > 0)
+  x <- numeric(n); y <- numeric(n)
+  x[1] <- x0; y[1] <- y0
+  acc <- 0L
+  for (t in 2:n) {
+    xp <- x[t-1] + rnorm(1, 0, step)
+    yp <- y[t-1] + rnorm(1, 0, step)
+    if (xp > 0 && yp > 0) {
+      la <- logpi(xp, yp, B) - logpi(x[t-1], y[t-1], B)
+      if (log(runif(1)) < la) {
+        x[t] <- xp; y[t] <- yp; acc <- acc + 1L; next
+      }
+    }
+    x[t] <- x[t-1]; y[t] <- y[t-1]
+  }
+  list(path = cbind(x, y), acc_rate = acc / (n - 1))
+}
+```
+
+## Short runs (≈200 iters) and path drawings (`points()` + `segments()`)
+
+```{r paths, fig.height=5.6}
+B <- 0.7
+set.seed(7390)
+G_path <- gibbs_bivexp(n = 200, B = B, x0 = 1, y0 = 1, burn = 0)
+MH     <- rw_metropolis_bivexp(n = 200, B = B, x0 = 1, y0 = 1, step = 0.35)
+M_path <- MH$path
+
+par(mfrow=c(1,2), mar=c(3.5,3.5,2,1))
+
+plot(G_path, pch=19, cex=.5, xlab="X", ylab="Y",
+     main = sprintf("Gibbs path (B=%.1f)", B))
+for (i in 2:nrow(G_path)) segments(G_path[i-1,1], G_path[i-1,2], G_path[i,1], G_path[i,2], lwd=.7)
+
+plot(M_path, pch=19, cex=.5, xlab="X", ylab="Y",
+     main = sprintf("RW-MH path (B=%.1f), acc=%.2f", B, MH$acc_rate))
+for (i in 2:nrow(M_path)) segments(M_path[i-1,1], M_path[i-1,2], M_path[i,1], M_path[i,2], lwd=.7)
+
+par(mfrow=c(1,1))
+```
+
+```{r}
+# ChatGPT suggested exactly the textbook distinction
+draw_path <- function(M, every = 15, col = "black") {
+  points(M, pch=19, cex=.5)
+  segments(M[-nrow(M),1], M[-nrow(M),2], M[-1,1], M[-1,2], lwd=.7, col=col)
+  idx <- seq(every, nrow(M), by=every)
+  arrows(M[idx-1,1], M[idx-1,2], M[idx,1], M[idx,2], length=0.06, col=col)
+}
+
+B <- 0.7
+set.seed(7390)
+G_path <- gibbs_bivexp(n = 200, B = B)
+MH     <- rw_metropolis_bivexp(n = 200, B = B, step = 0.35)
+M_path <- MH$path
+
+xr <- range(c(G_path[,1], M_path[,1])); yr <- range(c(G_path[,2], M_path[,2]))
+par(mfrow=c(1,2), mar=c(3.5,3.5,2,1))
+plot(G_path, type="n", xlab="X", ylab="Y", main=sprintf("Gibbs path (B=%.1f)", B),
+     xlim=xr, ylim=yr, asp=1); draw_path(G_path)
+plot(M_path, type="n", xlab="X", ylab="Y",
+     main=sprintf("RW-MH path (B=%.1f), acc=%.2f", B, MH$acc_rate),
+     xlim=xr, ylim=yr, asp=1); draw_path(M_path, col="gray20")
+par(mfrow=c(1,1))
+
+```
+
+## What’s different in the paths?
+
+-   **Gibbs** updates **one coordinate at a time** from exact conditionals → **acceptance = 1**. The path looks like an **axis-aligned staircase**.
+-   **Metropolis (RW)** proposes **joint moves**. The path is **diffusive**, with **flat runs** from rejections. Tuning `step` matters: too small → high acceptance but slow exploration; too large → low acceptance and sticky chain.
+-   With $B>0$ the chain prefers regions where one coordinate is small when the other is large (negative dependence). The Gibbs staircase often makes that geometry visually clearer in short runs (\~200 iters).
+
+------------------------------------------------------------------------
+
+# Appendix: Quick diagnostics (optional)
+
+```{r quick-diags, fig.height=4.8}
+# Very light checks—main goal is path visualization for ~200 iters
+acf(M_path[,1], main = "MH: ACF of X")
+grid <- seq(0.15, 0.80, by=0.05)
+acc  <- sapply(grid, function(s) rw_metropolis_bivexp(n=1500, B=0.7, step=s)$acc_rate)
+data.frame(step=grid, acc_rate=round(acc,3))
+plot(grid, acc, type="b", xlab="proposal sd (step)", ylab="acceptance", ylim=c(0,1))
+abline(h=c(.25,.4), lty=2)
+
+logpi_uv <- function(u, v, B) {        # x=e^u, y=e^v
+  x <- exp(u); y <- exp(v)
+  -x - y - B*x*y + u + v               # + log|J| = u+v
+}
+rw_mh_log <- function(n, B, u0=0, v0=0, step=0.4){
+  u <- v <- numeric(n); u[1]<-u0; v[1]<-v0; acc <- 0L
+  for(t in 2:n){
+    up <- u[t-1] + rnorm(1,0,step); vp <- v[t-1] + rnorm(1,0,step)
+    la <- logpi_uv(up,vp,B) - logpi_uv(u[t-1],v[t-1],B)
+    if (log(runif(1)) < la) { u[t]<-up; v[t]<-vp; acc <- acc+1L } else { u[t]<-u[t-1]; v[t]<-v[t-1] }
+  }
+  list(path = cbind(x=exp(u), y=exp(v)), acc_rate = acc/(n-1))
+}
+
+```
+
+```{r session-info, results='asis'}
+sessionInfo()
+```
+
+------------------------------------------------------------------------
